@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Study Pet",
+  "version": "1.0",
+  "description": "A digital pet that accompanies you while you read and encourages you!",
+  "action": {
+    "default_popup": "popup.html"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.wikipedia.org/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "styles.css"
+      ]
+    }
+  ],
+  "permissions": [
+    "storage"
+  ]
+}

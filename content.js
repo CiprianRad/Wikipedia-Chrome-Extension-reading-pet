@@ -1,0 +1,420 @@
+// content.js - Monolithic Study Pet Logic
+if (window.__studyPetLoaded) { throw new Error('Study Pet already loaded — ignoring duplicate injection.'); }
+window.__studyPetLoaded = true;
+
+
+// --- UTILITIES / DOMAIN LOGIC ---
+function calculateReadingTime(wordCount, wpm = 180) {
+    if (wordCount < 0) return 0;
+    let readingTimeSec = (wordCount / wpm) * 60;
+    if (readingTimeSec > 1800) readingTimeSec = 1800; // max 30 mins
+    if (readingTimeSec < 10) readingTimeSec = 10;
+    return Math.round(readingTimeSec);
+}
+
+function calculateScrollMilestone(scrollPercentage, maxScroll) {
+    if (scrollPercentage > 100) scrollPercentage = 100;
+    const previousMilestone = Math.floor(maxScroll / 25);
+    const currentMilestone = Math.floor(scrollPercentage / 25);
+    if (currentMilestone > previousMilestone && scrollPercentage > maxScroll && scrollPercentage < 95) {
+        return true;
+    }
+    return false;
+}
+
+function extractSectionText(sectionParas) {
+    let sectionText = "";
+    for (let p of sectionParas) {
+        if (!p || !p.innerText) continue;
+        if (p.innerText.length < 50) continue;
+        sectionText += p.innerText + " ";
+        let words = sectionText.split(/\s+/);
+        if (words.length > 200) {
+            sectionText = words.slice(0, 200).join(" ");
+            break; 
+        }
+    }
+    return sectionText.trim();
+}
+
+// --- DATA LOGIC ---
+const StorageManager = {
+    getPoints: () => new Promise(res => chrome.storage.local.get(['studyPoints'], result => res(result.studyPoints || 0))),
+    savePoints: (points) => new Promise(res => chrome.storage.local.set({ studyPoints: points }, () => res())),
+    addPoints: async function(amount) {
+        const current = await this.getPoints();
+        const total = current + amount;
+        await this.savePoints(total);
+        return total;
+    }
+};
+
+// --- UI COMPONENTS ---
+class PetView {
+    constructor(onAction) {
+        this.onAction = onAction;
+        this.petContainer = null;
+        this.petElement = null;
+        this.speechBubble = null;
+        this.contextMenu = null;
+        this.petScale = 1;
+        this.isDragging = false;
+        this.hasDragged = false;
+        this.init();
+    }
+
+    init() {
+        this.createElements();
+        this.setupDragging();
+        this.setupContextMenu();
+        this.setupOutsideClicks();
+    }
+
+    createElements() {
+        this.petContainer = document.createElement('div');
+        this.petContainer.id = 'study-pet-container';
+        this.speechBubble = document.createElement('div');
+        this.speechBubble.id = 'study-pet-speech-bubble';
+        this.speechBubble.style.display = 'none';
+        this.petElement = document.createElement('div');
+        this.petElement.id = 'study-pet';
+        this.petElement.innerText = '🦉';
+        this.petElement.title = 'Your Study Pet!';
+        this.petContainer.appendChild(this.speechBubble);
+        this.petContainer.appendChild(this.petElement);
+        document.body.appendChild(this.petContainer);
+
+        this.petElement.addEventListener('click', () => {
+            if (this.hasDragged) return;
+            const pokes = ["Hoot!", "I'm keeping an eye on your progress!", "Read on!", "Whoo's a good student?"];
+            this.showMessage(pokes[Math.floor(Math.random() * pokes.length)]);
+        });
+    }
+
+    showMessage(text, duration = 3000) {
+        this.speechBubble.innerText = text;
+        this.speechBubble.style.display = 'block';
+        this.animateBounce();
+        if (this.messageTimeout) clearTimeout(this.messageTimeout);
+        this.messageTimeout = setTimeout(() => { this.speechBubble.style.display = 'none'; }, duration);
+    }
+
+    showPrompt(htmlContent, onYes, onNo) {
+        if (this.messageTimeout) clearTimeout(this.messageTimeout);
+        this.speechBubble.innerHTML = htmlContent;
+        this.speechBubble.style.display = 'block';
+        this.animateBounce();
+        const yesBtn = this.speechBubble.querySelector('#study-pet-btn-yes');
+        const noBtn = this.speechBubble.querySelector('#study-pet-btn-no');
+        if (yesBtn) yesBtn.onclick = onYes;
+        if (noBtn) noBtn.onclick = onNo;
+    }
+
+    hideSpeech() { this.speechBubble.style.display = 'none'; }
+
+    animateBounce() {
+        this.petElement.style.transform = 'translateY(-15px)';
+        setTimeout(() => this.petElement.style.transform = 'translateY(0)', 250);
+    }
+
+    setupDragging() {
+        let startX, startY, initialLeft, initialTop;
+        this.petElement.addEventListener('mousedown', (e) => {
+            if (e.button !== 0) return;
+            this.isDragging = true; this.hasDragged = false;
+            const rect = this.petContainer.getBoundingClientRect();
+            initialLeft = rect.left; initialTop = rect.top;
+            startX = e.clientX; startY = e.clientY;
+            this.petContainer.style.bottom = 'auto'; this.petContainer.style.right = 'auto';
+            this.petContainer.style.left = `${initialLeft}px`; this.petContainer.style.top = `${initialTop}px`;
+            e.preventDefault();
+        });
+        document.addEventListener('mousemove', (e) => {
+            if (!this.isDragging) return;
+            const dx = e.clientX - startX; const dy = e.clientY - startY;
+            if (Math.abs(dx) > 3 || Math.abs(dy) > 3) this.hasDragged = true;
+            this.petContainer.style.left = `${initialLeft + dx}px`; this.petContainer.style.top = `${initialTop + dy}px`;
+        });
+        document.addEventListener('mouseup', () => this.isDragging = false);
+    }
+
+    setupContextMenu() {
+        this.contextMenu = document.createElement('div');
+        this.contextMenu.id = 'study-pet-context-menu';
+        this.contextMenu.style.display = 'none';
+        const buttons = [
+            { text: '📝 Take Quiz Now', action: 'quiz' },
+            { text: '🔍 Make Bigger', action: 'bigger' },
+            { text: '🔎 Make Smaller', action: 'smaller' },
+            { text: '🎭 Change Character', action: 'change' },
+            { text: '❌ Disable Character', action: 'disable' }
+        ];
+        buttons.forEach(btnInfo => {
+            const btn = document.createElement('div');
+            btn.className = 'study-pet-menu-btn';
+            btn.innerText = btnInfo.text;
+            btn.onclick = () => this.handleMenuAction(btnInfo.action);
+            this.contextMenu.appendChild(btn);
+        });
+        document.body.appendChild(this.contextMenu);
+        this.petElement.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            this.contextMenu.style.display = 'flex';
+            let x = e.clientX; let y = e.clientY;
+            const menuWidth = 180;
+            if (x + menuWidth > window.innerWidth) x = window.innerWidth - menuWidth - 10;
+            this.contextMenu.style.left = `${x}px`; this.contextMenu.style.top = `${y}px`;
+        });
+    }
+
+    handleMenuAction(action) {
+        const keepOpen = action === 'bigger' || action === 'smaller';
+        if (!keepOpen) this.contextMenu.style.display = 'none';
+        switch(action) {
+            case 'bigger': this.petScale = Math.min(this.petScale + 0.25, 2); this.petContainer.style.setProperty('--pet-scale', this.petScale); break;
+            case 'smaller': this.petScale = Math.max(this.petScale - 0.25, 0.5); this.petContainer.style.setProperty('--pet-scale', this.petScale); break;
+            case 'disable': this.petContainer.style.display = 'none'; break;
+            case 'change': this.showMessage("More characters coming soon!"); break;
+            default: if (this.onAction) this.onAction(action);
+        }
+    }
+
+    setupOutsideClicks() {
+        document.addEventListener('click', (e) => {
+            if (e.target !== this.petElement && !this.contextMenu.contains(e.target)) {
+                this.contextMenu.style.display = 'none';
+            }
+        });
+    }
+}
+
+class QuizView {
+    constructor(onAnswer, onClose) {
+        this.onAnswer = onAnswer;
+        this.onClose = onClose;
+        this.modal = null;
+        this.init();
+    }
+
+    init() {
+        this.modal = document.getElementById('study-pet-quiz-modal');
+        if (!this.modal) {
+            this.modal = document.createElement('div');
+            this.modal.id = 'study-pet-quiz-modal';
+            document.body.appendChild(this.modal);
+        }
+    }
+
+    showLoading() {
+        this.modal.innerHTML = `
+            <div class="study-pet-quiz-content" style="text-align: center; padding: 40px;">
+                <h2 style="color: #ffb347; margin-bottom: 15px;">🦉 Generating Quiz...</h2>
+                <p style="margin-bottom: 8px;">Owl is consulting the AI network...</p>
+                <p style="font-size: 12px; color: #aaa;">Generating questions one at a time — this may take 10–20 seconds.</p>
+            </div>`;
+        this.modal.style.display = 'flex';
+    }
+
+
+    hide() { this.modal.style.display = 'none'; }
+
+    renderQuestion(q, index, total, score) {
+        const progressText = `Question ${index + 1} of ${total}`;
+        const scoreText = `Score: ${score}/${index}`;
+        this.modal.innerHTML = `
+            <div class="study-pet-quiz-content">
+                <div class="study-pet-quiz-header">
+                    <span>${progressText}</span>
+                    <span id="study-pet-quiz-score" style="font-weight:bold; color:#ffb347;">${index > 0 ? scoreText : ''}</span>
+                    <span id="study-pet-quiz-close-top" style="cursor: pointer; font-size: 1.2rem;">&times;</span>
+                </div>
+                <p class="study-pet-quiz-text">"${q.question}"</p>
+                <div class="study-pet-quiz-options">
+                    ${q.options.map((opt, i) => `<button class="study-pet-quiz-opt" data-opt="${i}">${opt}</button>`).join('')}
+                </div>
+                <div id="study-pet-quiz-result" style="display:none; margin-top:14px; padding:10px 16px; border-radius:10px; font-weight:bold; font-size:15px; text-align:center;"></div>
+            </div>`;
+        this.modal.style.display = 'flex';
+        this.modal.querySelector('#study-pet-quiz-close-top').onclick = () => this.hide();
+        const buttons = this.modal.querySelectorAll('.study-pet-quiz-opt');
+        const resultEl = this.modal.querySelector('#study-pet-quiz-result');
+        buttons.forEach(btn => {
+            btn.onclick = (e) => {
+                const selected = e.target.innerText;
+                const isCorrect = (selected === q.answer);
+                // Always highlight the correct answer green
+                buttons.forEach(b => {
+                    if (b.innerText === q.answer) {
+                        b.style.background = '#4CAF50';
+                        b.style.color = 'white';
+                        b.style.border = '2px solid #2e7d32';
+                    }
+                });
+                // If wrong, also highlight the chosen answer red
+                if (!isCorrect) {
+                    e.target.style.background = '#f44336';
+                    e.target.style.color = 'white';
+                    e.target.style.border = '2px solid #b71c1c';
+                }
+                buttons.forEach(b => b.disabled = true);
+                // Show result banner
+                resultEl.style.display = 'block';
+                if (isCorrect) {
+                    resultEl.style.background = 'rgba(76,175,80,0.18)';
+                    resultEl.style.color = '#4CAF50';
+                    resultEl.style.border = '1.5px solid #4CAF50';
+                    resultEl.innerText = '✅ Correct!';
+                } else {
+                    resultEl.style.background = 'rgba(244,67,54,0.13)';
+                    resultEl.style.color = '#f44336';
+                    resultEl.style.border = '1.5px solid #f44336';
+                    resultEl.innerText = `❌ Wrong! The correct answer was: "${q.answer}"`;
+                }
+                this.onAnswer(selected, q.answer, isCorrect);
+            };
+        });
+    }
+
+    renderCompletion(score, total) {
+        const pct = total > 0 ? Math.round((score / total) * 100) : 0;
+        const emoji = pct === 100 ? '🏆' : pct >= 66 ? '🎉' : pct >= 33 ? '📚' : '💪';
+        const remark = pct === 100 ? 'Perfect score!' : pct >= 66 ? 'Great job!' : pct >= 33 ? 'Keep studying!' : 'Don\'t give up!';
+        this.modal.innerHTML = `
+            <div class="study-pet-quiz-content">
+                <h2 style="margin:0; color:#ffb347;">Quiz Complete! ${emoji}</h2>
+                <div style="margin:18px 0 6px; font-size:42px; font-weight:bold; color:#ffb347;">${score} / ${total}</div>
+                <div style="font-size:13px; color:#aaa; margin-bottom:4px;">questions correct</div>
+                <div style="font-size:16px; margin:10px 0 18px; font-weight:600;">${remark}</div>
+                <div style="width:100%; height:12px; background:rgba(255,255,255,0.1); border-radius:8px; overflow:hidden; margin-bottom:20px;">
+                    <div style="height:100%; width:${pct}%; background: linear-gradient(90deg,#ffb347,#ff7f7f); border-radius:8px; transition:width 0.6s ease;"></div>
+                </div>
+                <button id="study-pet-quiz-close" class="study-pet-quiz-btn" style="background:#ffb347; color:#fff; font-weight:bold;">Close</button>
+            </div>`;
+        this.modal.querySelector('#study-pet-quiz-close').onclick = () => {
+            this.hide(); if (this.onClose) this.onClose();
+        };
+    }
+}
+
+// --- MAIN ORCHESTRATION ---
+let maxScroll = 0; let activeTimeSec = 0; let isArticleFinished = false;
+let requiredReadingTimeSec = 0; let quizData = []; let currentQuizIdx = 0; let quizScore = 0;
+let petView = null; let quizView = null;
+
+async function init() {
+    const bodyContent = document.getElementById('bodyContent') || document.body;
+    if (bodyContent) {
+        const text = bodyContent.innerText || "";
+        const wordCount = text.split(/\s+/).filter(word => word.length > 0).length;
+        requiredReadingTimeSec = calculateReadingTime(wordCount);
+    }
+    petView = new PetView((action) => { if (action === 'quiz') { isArticleFinished = true; startQuizFlow(); } });
+    quizView = new QuizView(handleQuizAnswer, () => { petView.showMessage("Study session complete!"); });
+    setupScrollTracking(); setupActiveTimer();
+}
+
+function setupScrollTracking() {
+    let ticking = false;
+    window.addEventListener('scroll', () => {
+        if (!ticking) {
+            window.requestAnimationFrame(() => {
+                const currentScroll = window.scrollY;
+                const maxDocHeight = Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, document.body.offsetHeight, document.documentElement.offsetHeight, document.body.clientHeight, document.documentElement.clientHeight) - window.innerHeight;
+                if (maxDocHeight > 0) {
+                    const scrollPercentage = Math.round((currentScroll / maxDocHeight) * 100);
+                    if (calculateScrollMilestone(scrollPercentage, maxScroll)) { StorageManager.addPoints(5); petView.showMessage("Great progress! (+5 exp)"); }
+                    if (scrollPercentage > maxScroll) { maxScroll = scrollPercentage; checkCompletion(); }
+                }
+                ticking = false;
+            }); ticking = true;
+        }
+    });
+}
+
+function setupActiveTimer() {
+    setInterval(() => { if (document.visibilityState === 'visible' && !isArticleFinished) { activeTimeSec++; checkCompletion(); } }, 1000);
+}
+
+function checkCompletion() {
+    if (isArticleFinished) return;
+    if (maxScroll >= 95 && activeTimeSec >= requiredReadingTimeSec) { isArticleFinished = true; showFinishPrompt(); }
+}
+
+function showFinishPrompt() {
+    petView.showPrompt(`<div style="margin-bottom: 8px;">Have you finished reading the article?</div><div style="display: flex; justify-content: center; gap: 8px;"><button id="study-pet-btn-yes" class="study-pet-menu-btn" style="padding: 6px 12px; margin:0; font-size: 13px;">Yes</button><button id="study-pet-btn-no" class="study-pet-menu-btn" style="padding: 6px 12px; margin:0; font-size: 13px; background: #eee;">No</button></div>`,
+        async () => { petView.hideSpeech(); await StorageManager.addPoints(10); petView.showMessage("Awesome! (+10 exp) Let's see what you remember!"); setTimeout(startQuizFlow, 2500); },
+        () => { petView.hideSpeech(); petView.showMessage("Take your time!"); }
+    );
+}
+
+async function startQuizFlow() {
+    quizView.showLoading();
+    quizData = await generateQuizDataAsync();
+    if (!quizData || quizData.length === 0) { quizView.hide(); petView.showMessage("Hmm, there's not enough material here for a quiz."); return; }
+    quizData.forEach(q => q.options.sort(() => 0.5 - Math.random()));
+    currentQuizIdx = 0; quizScore = 0;
+    quizView.renderQuestion(quizData[currentQuizIdx], currentQuizIdx, quizData.length, quizScore);
+}
+
+async function handleQuizAnswer(selected, correct, isCorrect) {
+    if (isCorrect) { quizScore++; await StorageManager.addPoints(15); }
+    setTimeout(() => {
+        currentQuizIdx++;
+        if (currentQuizIdx < quizData.length) {
+            quizView.renderQuestion(quizData[currentQuizIdx], currentQuizIdx, quizData.length, quizScore);
+        } else {
+            quizView.renderCompletion(quizScore, quizData.length);
+            petView.showMessage(`Quiz done! You got ${quizScore}/${quizData.length} correct! 🦉`);
+        }
+    }, 2000);
+}
+
+async function generateQuizDataAsync() {
+    const contentNode = document.querySelector('.mw-parser-output') || document.querySelector('#bodyContent') || document.body;
+    const headings = Array.from(contentNode.querySelectorAll('h2, h3'));
+    const paragraphs = Array.from(contentNode.querySelectorAll('p'));
+    const results = [];
+    let validSections = 0;
+
+    for (let idx = 0; idx < headings.length; idx++) {
+        const heading = headings[idx];
+        const title = heading.innerText.toLowerCase();
+        if (title.length < 3 || title.includes('see also') || title.includes('references')) continue;
+
+        const nextHeading = headings[idx + 1];
+        const sectionParas = paragraphs.filter(p => {
+            const afterThis = (heading.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING);
+            const beforeNext = nextHeading ? (nextHeading.compareDocumentPosition(p) & Node.DOCUMENT_POSITION_PRECEDING) : true;
+            return afterThis && beforeNext;
+        });
+        const sectionText = extractSectionText(sectionParas);
+
+        if (sectionText.length > 100) {
+            validSections++;
+
+            // Add a staggered delay between requests to avoid rate limiting (429)
+            if (validSections > 1) await new Promise(r => setTimeout(r, 1200));
+
+            const result = await new Promise(resolve => {
+                chrome.runtime.sendMessage(
+                    { action: "generate_quiz", title: heading.innerText.trim(), text: sectionText },
+                    response => {
+                        if (chrome.runtime.lastError) {
+                            console.error('Study Pet messaging error:', chrome.runtime.lastError.message);
+                            resolve(null);
+                            return;
+                        }
+                        resolve((response && response.success) ? response.data : null);
+                    }
+                );
+            });
+
+            if (result) results.push(result);
+            if (validSections >= 3) break;
+        }
+    }
+    return results;
+}
+
+
+init();
