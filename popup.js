@@ -9,21 +9,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     const avatarDisplay = document.getElementById('pet-avatar-display');
     const characterSelect = document.getElementById('character-select');
     const toggleDisableBtn = document.getElementById('toggle-disable-btn');
+    const toggleFreezeBtn = document.getElementById('toggle-freeze-btn');
 
     chrome.storage.local.get(['studyPoints'], (result) => {
         pointsElement.innerText = result.studyPoints || 0;
     });
 
+    // The dashboard avatars should always remain animated for a better preview experience
     const avatars = [
-        '🦉', 
-        '<img src="ichigo/ichigo.png" style="width:56px; height:56px; object-fit:contain;">'
+        '🦉',
+        '<img src="ichigo/move_ichigo.gif" style="width:56px; height:56px; object-fit:contain;">'
     ];
 
-    chrome.storage.local.get(['studyPetCharacterIdx', 'studyPetDisabled'], (result) => {
+    chrome.storage.local.get(['studyPetCharacterIdx', 'studyPetDisabled', 'studyPetFrozen'], (result) => {
         let idx = result.studyPetCharacterIdx || 0;
+        let isFrozen = result.studyPetFrozen || false;
+        
         characterSelect.value = idx;
         avatarDisplay.innerHTML = avatars[idx];
-        
+        toggleFreezeBtn.innerText = isFrozen ? 'Unfreeze Pet' : 'Freeze Pet';
+
         let disabled = result.studyPetDisabled || false;
         toggleDisableBtn.innerText = disabled ? 'Enable Pet' : 'Disable Pet';
         avatarDisplay.style.opacity = disabled ? '0.3' : '1';
@@ -33,6 +38,15 @@ document.addEventListener('DOMContentLoaded', async () => {
         const newIdx = parseInt(e.target.value, 10);
         chrome.storage.local.set({ studyPetCharacterIdx: newIdx });
         avatarDisplay.innerHTML = avatars[newIdx];
+    });
+
+    toggleFreezeBtn.addEventListener('click', () => {
+        chrome.storage.local.get(['studyPetFrozen'], (result) => {
+            let frozen = !(result.studyPetFrozen || false);
+            chrome.storage.local.set({ studyPetFrozen: frozen });
+            toggleFreezeBtn.innerText = frozen ? 'Unfreeze Pet' : 'Freeze Pet';
+            // Note: We do NOT update the dashboard avatarDisplay here, so it stays animated.
+        });
     });
 
     toggleDisableBtn.addEventListener('click', () => {

@@ -8,19 +8,25 @@ const CHARACTERS = [
         name: 'Owl (Default)',
         elementHTML: '🦉',
         baseSize: 64,
-        pokes: ["Hoot!", "I'm keeping an eye on your progress!", "Read on!", "Whoo's a good student?"],
+        pokes: [
+            "Hoot!",
+            "I'm keeping an eye on your progress!",
+            "Read on!",
+            "Whoo's a good student?"
+        ],
         loadingTitle: '🦉 Generating Quiz...',
         loadingText: 'Owl is consulting the AI network...',
-        loadingGif: null
+        loadingGif: null,
+        staticHTML: '🦉'
     },
     {
         id: 'ichigo',
         name: 'Ichigo Kurosaki',
         baseSize: 110,
-        elementHTML: `<img src="${chrome.runtime.getURL('ichigo/ichigo.png')}" style="width: 100%; height: 100%; object-fit: contain; pointer-events: none;">`,
+        elementHTML: `<img src="${chrome.runtime.getURL('ichigo/move_ichigo.gif')}" style="width: 100%; height: 100%; object-fit: contain; pointer-events: none;">`,
         animations: [
-            { name: "Play Animation 1", path: chrome.runtime.getURL('ichigo/anim1.gif'), duration: 1100 },
-            { name: "Play Animation 2", path: chrome.runtime.getURL('ichigo/anim2.gif'), duration: 1100 }
+            { name: "Play Animation 1", path: chrome.runtime.getURL('ichigo/anim1.gif'), duration: 2200 },
+            { name: "Play Animation 2", path: chrome.runtime.getURL('ichigo/anim2.gif'), duration: 2200 }
         ],
         pokes: [
             "If you cannot understand the text, you'll just have to study harder!",
@@ -29,9 +35,10 @@ const CHARACTERS = [
             "Keep studying, not just for your grades, but for your future!",
             "Bankai! Let's crush this quiz!"
         ],
-        loadingTitle: '🗡️ Bankai! Generating Quiz...',
+        loadingTitle: 'Bankai! Generating Quiz...',
         loadingText: 'Ichigo is focusing his spiritual pressure to generate questions...',
-        loadingGif: chrome.runtime.getURL('ichigo/quiz_loading.gif')
+        loadingGif: chrome.runtime.getURL('ichigo/quiz_loader.gif'),
+        staticHTML: `<img src="${chrome.runtime.getURL('ichigo/ichigo.png')}" style="width: 100%; height: 100%; object-fit: contain; pointer-events: none;">`
     }
 ];
 
@@ -66,7 +73,7 @@ function extractSectionText(sectionParas) {
         let words = sectionText.split(/\s+/);
         if (words.length > 200) {
             sectionText = words.slice(0, 200).join(" ");
-            break; 
+            break;
         }
     }
     return sectionText.trim();
@@ -91,7 +98,7 @@ const StorageManager = {
         try { chrome.storage.local.set({ studyPoints: points }, () => res()); }
         catch (_) { res(); }
     }),
-    addPoints: async function(amount) {
+    addPoints: async function (amount) {
         const current = await this.getPoints();
         const total = current + amount;
         await this.savePoints(total);
@@ -106,6 +113,11 @@ const StorageManager = {
         if (!isExtensionAlive()) return res();
         try { chrome.storage.local.set({ studyPetCharacterIdx: idx }, () => res()); }
         catch (_) { res(); }
+    }),
+    isFrozen: () => new Promise(res => {
+        if (!isExtensionAlive()) return res(false);
+        try { chrome.storage.local.get(['studyPetFrozen'], result => res((result && result.studyPetFrozen) || false)); }
+        catch (_) { res(false); }
     })
 };
 
@@ -138,9 +150,9 @@ class PetView {
         this.speechBubble.style.display = 'none';
         this.petElement = document.createElement('div');
         this.petElement.id = 'study-pet';
-        
+
         this.updatePetAppearance();
-        
+
         this.petElement.title = 'Your Study Pet!';
         this.petContainer.appendChild(this.speechBubble);
         this.petContainer.appendChild(this.petElement);
@@ -153,22 +165,35 @@ class PetView {
         });
     }
 
-    updatePetAppearance() {
-        this.petElement.innerHTML = activeCharacter.elementHTML;
+    async updatePetAppearance(smooth = false) {
+        if (smooth) {
+            this.petElement.style.opacity = '0';
+            this.petElement.style.filter = 'blur(10px)';
+            await new Promise(r => setTimeout(r, 400));
+        }
+
+        const isFrozen = await StorageManager.isFrozen();
+        this.petElement.innerHTML = isFrozen ? (activeCharacter.staticHTML || activeCharacter.elementHTML) : activeCharacter.elementHTML;
+
         const size = activeCharacter.baseSize || 64;
         this.petElement.style.width = `calc(${size}px * var(--pet-scale, 1))`;
         this.petElement.style.height = `calc(${size}px * var(--pet-scale, 1))`;
         this.petElement.style.fontSize = `calc(${size}px * var(--pet-scale, 1))`;
-        
+
+        if (smooth) {
+            this.petElement.style.opacity = '1';
+            this.petElement.style.filter = 'blur(0)';
+        }
+
         if (this.contextMenu) {
             this.renderContextMenu();
         }
     }
 
-    showMessage(text, duration = 3000) {
+    showMessage(text, duration = 3000, skipBounce = false) {
         this.speechBubble.innerText = text;
         this.speechBubble.style.display = 'block';
-        this.animateBounce();
+        if (!skipBounce) this.animateBounce();
         if (this.messageTimeout) clearTimeout(this.messageTimeout);
         this.messageTimeout = setTimeout(() => { this.speechBubble.style.display = 'none'; }, duration);
     }
@@ -223,27 +248,27 @@ class PetView {
         this.petElement.addEventListener('contextmenu', (e) => {
             e.preventDefault();
             this.contextMenu.style.display = 'flex';
-            
+
             const menuRect = this.contextMenu.getBoundingClientRect();
             const petRect = this.petElement.getBoundingClientRect();
-            
+
             let x, y;
             if (petRect.left > window.innerWidth / 2) {
                 x = petRect.left - menuRect.width - 10;
             } else {
                 x = petRect.right + 10;
             }
-            
+
             if (petRect.top > window.innerHeight / 2) {
                 y = petRect.bottom - menuRect.height;
             } else {
                 y = petRect.top;
             }
-            
+
             x = Math.max(10, Math.min(x, window.innerWidth - menuRect.width - 10));
             y = Math.max(10, Math.min(y, window.innerHeight - menuRect.height - 10));
-            
-            this.contextMenu.style.left = `${x}px`; 
+
+            this.contextMenu.style.left = `${x}px`;
             this.contextMenu.style.top = `${y}px`;
         });
     }
@@ -255,7 +280,7 @@ class PetView {
             { text: '🔍 Make Bigger', action: 'bigger' },
             { text: '🔎 Make Smaller', action: 'smaller' }
         ];
-        
+
         if (activeCharacter.animations) {
             activeCharacter.animations.forEach((anim, idx) => {
                 buttons.splice(1 + idx, 0, { text: `🎬 ${anim.name}`, action: 'anim_' + idx });
@@ -274,7 +299,7 @@ class PetView {
     handleMenuAction(action) {
         const keepOpen = action === 'bigger' || action === 'smaller';
         if (!keepOpen) this.contextMenu.style.display = 'none';
-        
+
         if (action.startsWith('anim_')) {
             const idx = parseInt(action.replace('anim_', ''), 10);
             const anim = activeCharacter.animations[idx];
@@ -282,21 +307,37 @@ class PetView {
             return;
         }
 
-        switch(action) {
+        switch (action) {
             case 'bigger': this.petScale = Math.min(this.petScale + 0.25, 2); this.petContainer.style.setProperty('--pet-scale', this.petScale); break;
             case 'smaller': this.petScale = Math.max(this.petScale - 0.25, 0.5); this.petContainer.style.setProperty('--pet-scale', this.petScale); break;
             default: if (this.onAction) this.onAction(action);
         }
     }
 
-    playAnimation(animPath, duration = 1200) {
+    async playAnimation(animPath, duration = 1200) {
         if (this.animTimeout) clearTimeout(this.animTimeout);
+
+        this.petElement.classList.add('is-animating');
+        this.petElement.style.opacity = '0';
+        this.petElement.style.filter = 'blur(10px)';
+        await new Promise(r => setTimeout(r, 400));
+
         // temporarily swap character image to gif. Cache buster makes sure GIF restarts cleanly.
         const cacheBuster = `?t=${new Date().getTime()}`;
         this.petElement.innerHTML = `<img src="${animPath}${cacheBuster}" style="width: 100%; height: 100%; object-fit: contain; pointer-events: none;">`;
-        this.animTimeout = setTimeout(() => {
-            this.updatePetAppearance();
-        }, duration); 
+
+        this.petElement.style.opacity = '1';
+        this.petElement.style.filter = 'blur(0)';
+
+        // The animTimeout triggers exactly when the GIF animation cycle is expected to finish.
+        this.animTimeout = setTimeout(async () => {
+            // Hold the frame for a moment so the user can see the finished animation.
+            await new Promise(r => setTimeout(r, 1200));
+
+            this.petElement.classList.remove('is-animating');
+            // Finally, perform the smooth blur-out transition back to the default character state.
+            await this.updatePetAppearance(true);
+        }, duration);
     }
 
     setupOutsideClicks() {
@@ -325,16 +366,36 @@ class QuizView {
         }
     }
 
-    showLoading() {
-        const gifHtml = activeCharacter.loadingGif ? `<img src="${activeCharacter.loadingGif}" style="width:120px; border-radius:12px; margin-bottom:12px;"><br>` : '';
+    showLoading(onCancel) {
+        // Use a natural flow with a responsive image. This ensures the FULL gif is visible
+        // and the content below is pushed down by exactly the height of the image.
+        const gifUrl = activeCharacter.loadingGif;
+        
         this.modal.innerHTML = `
-            <div class="study-pet-quiz-content" style="text-align: center; padding: 40px;">
-                ${gifHtml}
-                <h2 style="color: #ffb347; margin-bottom: 15px;">${activeCharacter.loadingTitle}</h2>
-                <p style="margin-bottom: 8px;">${activeCharacter.loadingText}</p>
-                <p style="font-size: 12px; color: #aaa;">Generating questions one at a time — this may take 10–20 seconds.</p>
+            <div id="study-pet-isolated-loader" style="all: initial; display: block; position: relative; background: #fff; width: 480px; max-width: 90%; border-radius: 16px; overflow: hidden; box-shadow: 0 25px 55px rgba(0,0,0,0.35); font-family: 'Segoe UI', system-ui, sans-serif; text-align: center; animation: studyPetPopIn 0.3s ease-out;">
+                ${gifUrl ? `<img src="${gifUrl}" style="all: initial; display: block; width: 100%; height: auto; margin: 0; padding: 0; border: none;">` : ''}
+                <div style="display: block !important; padding: 35px 30px !important; background: #ffffff !important; text-align: center !important;">
+                    <h2 style="all: initial; display: block; color: #ffb347; font-size: 26px; font-weight: 900; margin-bottom: 20px; font-family: inherit; letter-spacing: -0.5px; text-align: center;">${activeCharacter.loadingTitle}</h2>
+                    <p id="study-pet-spiritual-text" style="all: initial; display: block; color: #ff00ff; font-size: 18px; font-weight: 800; margin-bottom: 15px; line-height: 1.4; font-family: inherit; text-shadow: 0 0 10px rgba(255, 0, 255, 0.3); letter-spacing: 0.5px; text-align: center;">${activeCharacter.loadingText}</p>
+                    <p style="all: initial; display: block; color: #555; font-size: 14px; font-weight: 600; margin-bottom: 30px; line-height: 1.5; font-family: inherit; text-align: center;">Generating unique questions for you.<br>The process usually takes 10&ndash;20 seconds.</p>
+                    <div style="display: block !important; text-align: center !important; margin: 0 auto !important; width: 100% !important;">
+                        <button id="study-pet-quiz-cancel" style="all: initial; display: inline-block; cursor: pointer; padding: 11px 32px; background: #fdfdfd; border: 1.5px solid #ddd; border-radius: 10px; color: #333; font-size: 14px; font-weight: 700; font-family: inherit; transition: all 0.2s; text-align: center;">Cancel Generation</button>
+                    </div>
+                </div>
+                <style>
+                    @keyframes studyPetPopIn {
+                        from { opacity: 0; transform: scale(0.94) translateY(12px); }
+                        to { opacity: 1; transform: scale(1) translateY(0); }
+                    }
+                    #study-pet-quiz-cancel:hover { background: #eee !important; border-color: #ccc !important; }
+                </style>
             </div>`;
         this.modal.style.display = 'flex';
+        
+        const cancelBtn = this.modal.querySelector('#study-pet-quiz-cancel');
+        if (cancelBtn && onCancel) {
+            cancelBtn.onclick = onCancel;
+        }
     }
 
 
@@ -405,7 +466,7 @@ class QuizView {
             <div class="study-pet-quiz-content">
                 <h2 style="margin:0; color:#ffb347;">Quiz Complete! ${emoji}</h2>
                 <div style="margin:18px 0 6px; font-size:42px; font-weight:bold; color:#ffb347;">${score} / ${total}</div>
-                <div style="font-size:13px; color:#aaa; margin-bottom:4px;">questions correct</div>
+                <div style="font-size:15px; color:#000; font-weight:700; margin-bottom:4px;">questions correct</div>
                 <div style="font-size:16px; margin:10px 0 18px; font-weight:600;">${remark}</div>
                 <div style="width:100%; height:12px; background:rgba(255,255,255,0.1); border-radius:8px; overflow:hidden; margin-bottom:20px;">
                     <div style="height:100%; width:${pct}%; background: linear-gradient(90deg,#ffb347,#ff7f7f); border-radius:8px; transition:width 0.6s ease;"></div>
@@ -422,6 +483,7 @@ class QuizView {
 let maxScroll = 0; let activeTimeSec = 0; let isArticleFinished = false;
 let requiredReadingTimeSec = 0; let quizData = []; let currentQuizIdx = 0; let quizScore = 0;
 let petView = null; let quizView = null;
+let isQuizCancelled = false;
 
 async function init() {
     activeCharacterIdx = await StorageManager.getCharacterIdx();
@@ -435,8 +497,19 @@ async function init() {
         requiredReadingTimeSec = calculateReadingTime(wordCount);
     }
     petView = new PetView((action) => { if (action === 'quiz') { isArticleFinished = true; startQuizFlow(); } });
-    quizView = new QuizView(handleQuizAnswer, () => { petView.showMessage("Study session complete!"); });
-    
+    quizView = new QuizView(handleQuizAnswer, async () => {
+        // Wait for the modal fade/blur to clear
+        await new Promise(r => setTimeout(r, 600));
+
+        if (quizScore === quizData.length) {
+            petView.showMessage(`Incredible! A perfect score of ${quizScore}/${quizData.length}! You've truly mastered this one.`);
+        } else if (quizScore >= quizData.length / 2) {
+            petView.showMessage(`Well done! ${quizScore}/${quizData.length} correct. You've got a great grasp of the material!`);
+        } else {
+            petView.showMessage(`Quiz complete! You got ${quizScore}/${quizData.length}. Keep studying, you'll get it next time!`);
+        }
+    });
+
     // Check initial disable state
     try {
         if (isExtensionAlive()) {
@@ -444,7 +517,7 @@ async function init() {
                 if (result && result.studyPetDisabled) petView.petContainer.style.display = 'none';
             });
         }
-    } catch (_) {}
+    } catch (_) { }
 
     // Listen for cross-frame or popup changes
     try {
@@ -457,17 +530,20 @@ async function init() {
                         if (freshIdx >= 0 && freshIdx < CHARACTERS.length) {
                             activeCharacterIdx = freshIdx;
                             activeCharacter = CHARACTERS[activeCharacterIdx];
-                            petView.updatePetAppearance();
-                            petView.showMessage(`Switched to ${activeCharacter.name}!`);
+                            petView.updatePetAppearance(false);
+                            petView.showMessage(`Switched to ${activeCharacter.name}!`, 3000, true);
                         }
+                    }
+                    if (area === 'local' && changes.studyPetFrozen) {
+                        petView.updatePetAppearance(false);
                     }
                     if (area === 'local' && changes.studyPetDisabled) {
                         petView.petContainer.style.display = changes.studyPetDisabled.newValue ? 'none' : 'flex';
                     }
-                } catch (_) {}
+                } catch (_) { }
             });
         }
-    } catch (_) {}
+    } catch (_) { }
 
     setupScrollTracking(); setupActiveTimer();
 }
@@ -507,9 +583,22 @@ function showFinishPrompt() {
 }
 
 async function startQuizFlow() {
-    quizView.showLoading();
+    isQuizCancelled = false;
+    quizView.showLoading(() => {
+        isQuizCancelled = true;
+        quizView.hide();
+        petView.showMessage("Quiz generation cancelled.");
+    });
+
     quizData = await generateQuizDataAsync();
-    if (!quizData || quizData.length === 0) { quizView.hide(); petView.showMessage("Hmm, there's not enough material here for a quiz."); return; }
+
+    if (isQuizCancelled) return;
+
+    if (!quizData || quizData.length === 0) {
+        quizView.hide();
+        petView.showMessage("Hmm, there's not enough material here for a quiz.");
+        return;
+    }
     quizData.forEach(q => q.options.sort(() => 0.5 - Math.random()));
     currentQuizIdx = 0; quizScore = 0;
     quizView.renderQuestion(quizData[currentQuizIdx], currentQuizIdx, quizData.length, quizScore);
@@ -523,7 +612,6 @@ async function handleQuizAnswer(selected, correct, isCorrect) {
             quizView.renderQuestion(quizData[currentQuizIdx], currentQuizIdx, quizData.length, quizScore);
         } else {
             quizView.renderCompletion(quizScore, quizData.length);
-            petView.showMessage(`Quiz done! You got ${quizScore}/${quizData.length} correct! 🦉`);
         }
     }, 2000);
 }
@@ -573,6 +661,8 @@ async function generateQuizDataAsync() {
     let requestCount = 0;
 
     for (const { rawId, label } of sections) {
+        if (isQuizCancelled) return [];
+
         // Find the wrapper div that contains a heading with matching id
         const headingDiv = allHeadingDivs.find(div => {
             const h = div.querySelector('h2[id], h3[id], h4[id]');
@@ -637,6 +727,8 @@ async function generateQuizDataFallback() {
     let requestCount = 0;
 
     for (let idx = 0; idx < headings.length; idx++) {
+        if (isQuizCancelled) return [];
+
         const heading = headings[idx];
         const title = (heading.textContent || heading.innerText || '').toLowerCase().trim();
         if (title.length < 3 || SKIP_WORDS.some(w => title.includes(w))) continue;
