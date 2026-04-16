@@ -24,5 +24,15 @@
   ],
   "permissions": [
     "storage"
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "ichigo/*"
+      ],
+      "matches": [
+        "<all_urls>"
+      ]
+    }
   ]
 }

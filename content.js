@@ -2,6 +2,41 @@
 if (window.__studyPetLoaded) { throw new Error('Study Pet already loaded — ignoring duplicate injection.'); }
 window.__studyPetLoaded = true;
 
+const CHARACTERS = [
+    {
+        id: 'owl',
+        name: 'Owl (Default)',
+        elementHTML: '🦉',
+        baseSize: 64,
+        pokes: ["Hoot!", "I'm keeping an eye on your progress!", "Read on!", "Whoo's a good student?"],
+        loadingTitle: '🦉 Generating Quiz...',
+        loadingText: 'Owl is consulting the AI network...',
+        loadingGif: null
+    },
+    {
+        id: 'ichigo',
+        name: 'Ichigo Kurosaki',
+        baseSize: 110,
+        elementHTML: `<img src="${chrome.runtime.getURL('ichigo/ichigo.png')}" style="width: 100%; height: 100%; object-fit: contain; pointer-events: none;">`,
+        animations: [
+            { name: "Play Animation 1", path: chrome.runtime.getURL('ichigo/anim1.gif'), duration: 1100 },
+            { name: "Play Animation 2", path: chrome.runtime.getURL('ichigo/anim2.gif'), duration: 1100 }
+        ],
+        pokes: [
+            "If you cannot understand the text, you'll just have to study harder!",
+            "I'm not reading because I want to, I'm reading because I have to learn!",
+            "The difficulty of this article... what about it? Do you think you should give up just because it's hard?",
+            "Keep studying, not just for your grades, but for your future!",
+            "Bankai! Let's crush this quiz!"
+        ],
+        loadingTitle: '🗡️ Bankai! Generating Quiz...',
+        loadingText: 'Ichigo is focusing his spiritual pressure to generate questions...',
+        loadingGif: chrome.runtime.getURL('ichigo/quiz_loading.gif')
+    }
+];
+
+let activeCharacterIdx = 0;
+let activeCharacter = CHARACTERS[0];
 
 // --- UTILITIES / DOMAIN LOGIC ---
 function calculateReadingTime(wordCount, wpm = 180) {
@@ -46,7 +81,9 @@ const StorageManager = {
         const total = current + amount;
         await this.savePoints(total);
         return total;
-    }
+    },
+    getCharacterIdx: () => new Promise(res => chrome.storage.local.get(['studyPetCharacterIdx'], result => res(result.studyPetCharacterIdx || 0))),
+    setCharacterIdx: (idx) => new Promise(res => chrome.storage.local.set({ studyPetCharacterIdx: idx }, () => res()))
 };
 
 // --- UI COMPONENTS ---
@@ -78,7 +115,9 @@ class PetView {
         this.speechBubble.style.display = 'none';
         this.petElement = document.createElement('div');
         this.petElement.id = 'study-pet';
-        this.petElement.innerText = '🦉';
+        
+        this.updatePetAppearance();
+        
         this.petElement.title = 'Your Study Pet!';
         this.petContainer.appendChild(this.speechBubble);
         this.petContainer.appendChild(this.petElement);
@@ -86,9 +125,21 @@ class PetView {
 
         this.petElement.addEventListener('click', () => {
             if (this.hasDragged) return;
-            const pokes = ["Hoot!", "I'm keeping an eye on your progress!", "Read on!", "Whoo's a good student?"];
+            const pokes = activeCharacter.pokes;
             this.showMessage(pokes[Math.floor(Math.random() * pokes.length)]);
         });
+    }
+
+    updatePetAppearance() {
+        this.petElement.innerHTML = activeCharacter.elementHTML;
+        const size = activeCharacter.baseSize || 64;
+        this.petElement.style.width = `calc(${size}px * var(--pet-scale, 1))`;
+        this.petElement.style.height = `calc(${size}px * var(--pet-scale, 1))`;
+        this.petElement.style.fontSize = `calc(${size}px * var(--pet-scale, 1))`;
+        
+        if (this.contextMenu) {
+            this.renderContextMenu();
+        }
     }
 
     showMessage(text, duration = 3000) {
@@ -142,13 +193,52 @@ class PetView {
         this.contextMenu = document.createElement('div');
         this.contextMenu.id = 'study-pet-context-menu';
         this.contextMenu.style.display = 'none';
+        document.body.appendChild(this.contextMenu);
+
+        this.renderContextMenu();
+
+        this.petElement.addEventListener('contextmenu', (e) => {
+            e.preventDefault();
+            this.contextMenu.style.display = 'flex';
+            
+            const menuRect = this.contextMenu.getBoundingClientRect();
+            const petRect = this.petElement.getBoundingClientRect();
+            
+            let x, y;
+            if (petRect.left > window.innerWidth / 2) {
+                x = petRect.left - menuRect.width - 10;
+            } else {
+                x = petRect.right + 10;
+            }
+            
+            if (petRect.top > window.innerHeight / 2) {
+                y = petRect.bottom - menuRect.height;
+            } else {
+                y = petRect.top;
+            }
+            
+            x = Math.max(10, Math.min(x, window.innerWidth - menuRect.width - 10));
+            y = Math.max(10, Math.min(y, window.innerHeight - menuRect.height - 10));
+            
+            this.contextMenu.style.left = `${x}px`; 
+            this.contextMenu.style.top = `${y}px`;
+        });
+    }
+
+    renderContextMenu() {
+        this.contextMenu.innerHTML = '';
         const buttons = [
             { text: '📝 Take Quiz Now', action: 'quiz' },
             { text: '🔍 Make Bigger', action: 'bigger' },
-            { text: '🔎 Make Smaller', action: 'smaller' },
-            { text: '🎭 Change Character', action: 'change' },
-            { text: '❌ Disable Character', action: 'disable' }
+            { text: '🔎 Make Smaller', action: 'smaller' }
         ];
+        
+        if (activeCharacter.animations) {
+            activeCharacter.animations.forEach((anim, idx) => {
+                buttons.splice(1 + idx, 0, { text: `🎬 ${anim.name}`, action: 'anim_' + idx });
+            });
+        }
+
         buttons.forEach(btnInfo => {
             const btn = document.createElement('div');
             btn.className = 'study-pet-menu-btn';
@@ -156,27 +246,34 @@ class PetView {
             btn.onclick = () => this.handleMenuAction(btnInfo.action);
             this.contextMenu.appendChild(btn);
         });
-        document.body.appendChild(this.contextMenu);
-        this.petElement.addEventListener('contextmenu', (e) => {
-            e.preventDefault();
-            this.contextMenu.style.display = 'flex';
-            let x = e.clientX; let y = e.clientY;
-            const menuWidth = 180;
-            if (x + menuWidth > window.innerWidth) x = window.innerWidth - menuWidth - 10;
-            this.contextMenu.style.left = `${x}px`; this.contextMenu.style.top = `${y}px`;
-        });
     }
 
     handleMenuAction(action) {
         const keepOpen = action === 'bigger' || action === 'smaller';
         if (!keepOpen) this.contextMenu.style.display = 'none';
+        
+        if (action.startsWith('anim_')) {
+            const idx = parseInt(action.replace('anim_', ''), 10);
+            const anim = activeCharacter.animations[idx];
+            this.playAnimation(anim.path, anim.duration || 1200);
+            return;
+        }
+
         switch(action) {
             case 'bigger': this.petScale = Math.min(this.petScale + 0.25, 2); this.petContainer.style.setProperty('--pet-scale', this.petScale); break;
             case 'smaller': this.petScale = Math.max(this.petScale - 0.25, 0.5); this.petContainer.style.setProperty('--pet-scale', this.petScale); break;
-            case 'disable': this.petContainer.style.display = 'none'; break;
-            case 'change': this.showMessage("More characters coming soon!"); break;
             default: if (this.onAction) this.onAction(action);
         }
+    }
+
+    playAnimation(animPath, duration = 1200) {
+        if (this.animTimeout) clearTimeout(this.animTimeout);
+        // temporarily swap character image to gif. Cache buster makes sure GIF restarts cleanly.
+        const cacheBuster = `?t=${new Date().getTime()}`;
+        this.petElement.innerHTML = `<img src="${animPath}${cacheBuster}" style="width: 100%; height: 100%; object-fit: contain; pointer-events: none;">`;
+        this.animTimeout = setTimeout(() => {
+            this.updatePetAppearance();
+        }, duration); 
     }
 
     setupOutsideClicks() {
@@ -206,10 +303,12 @@ class QuizView {
     }
 
     showLoading() {
+        const gifHtml = activeCharacter.loadingGif ? `<img src="${activeCharacter.loadingGif}" style="width:120px; border-radius:12px; margin-bottom:12px;"><br>` : '';
         this.modal.innerHTML = `
             <div class="study-pet-quiz-content" style="text-align: center; padding: 40px;">
-                <h2 style="color: #ffb347; margin-bottom: 15px;">🦉 Generating Quiz...</h2>
-                <p style="margin-bottom: 8px;">Owl is consulting the AI network...</p>
+                ${gifHtml}
+                <h2 style="color: #ffb347; margin-bottom: 15px;">${activeCharacter.loadingTitle}</h2>
+                <p style="margin-bottom: 8px;">${activeCharacter.loadingText}</p>
                 <p style="font-size: 12px; color: #aaa;">Generating questions one at a time — this may take 10–20 seconds.</p>
             </div>`;
         this.modal.style.display = 'flex';
@@ -302,6 +401,10 @@ let requiredReadingTimeSec = 0; let quizData = []; let currentQuizIdx = 0; let q
 let petView = null; let quizView = null;
 
 async function init() {
+    activeCharacterIdx = await StorageManager.getCharacterIdx();
+    if (activeCharacterIdx < 0 || activeCharacterIdx >= CHARACTERS.length) activeCharacterIdx = 0;
+    activeCharacter = CHARACTERS[activeCharacterIdx];
+
     const bodyContent = document.getElementById('bodyContent') || document.body;
     if (bodyContent) {
         const text = bodyContent.innerText || "";
@@ -310,6 +413,28 @@ async function init() {
     }
     petView = new PetView((action) => { if (action === 'quiz') { isArticleFinished = true; startQuizFlow(); } });
     quizView = new QuizView(handleQuizAnswer, () => { petView.showMessage("Study session complete!"); });
+    
+    // Check initial disable state
+    chrome.storage.local.get(['studyPetDisabled'], result => {
+        if (result.studyPetDisabled) petView.petContainer.style.display = 'none';
+    });
+
+    // Listen for cross-frame or popup changes
+    chrome.storage.onChanged.addListener((changes, area) => {
+        if (area === 'local' && changes.studyPetCharacterIdx) {
+            let freshIdx = changes.studyPetCharacterIdx.newValue;
+            if (freshIdx >= 0 && freshIdx < CHARACTERS.length) {
+                activeCharacterIdx = freshIdx;
+                activeCharacter = CHARACTERS[activeCharacterIdx];
+                petView.updatePetAppearance();
+                petView.showMessage(`Switched to ${activeCharacter.name}!`);
+            }
+        }
+        if (area === 'local' && changes.studyPetDisabled) {
+            petView.petContainer.style.display = changes.studyPetDisabled.newValue ? 'none' : 'flex';
+        }
+    });
+
     setupScrollTracking(); setupActiveTimer();
 }
 

@@ -9,8 +9,17 @@
 
 <body>
   <div class="popup-container">
-    <div class="pet-avatar">🦉</div>
+    <div class="pet-avatar" id="pet-avatar-display">🦉</div>
     <h1>Study Pet Dashboard</h1>
+    
+    <div class="controls" style="margin-bottom: 16px; display: flex; flex-direction: column; gap: 8px; width: 100%;">
+      <select id="character-select" style="padding: 6px; border-radius: 6px; border: 1px solid #ccc; font-family: inherit;">
+        <option value="0">Owl (Default)</option>
+        <option value="1">Ichigo Kurosaki</option>
+      </select>
+      <button id="toggle-disable-btn" style="padding: 6px; border-radius: 6px; border: 1px solid #ccc; background: #fff; cursor: pointer; font-family: inherit;">Disable Pet</button>
+    </div>
+
     <div class="stats">
       <p>Total EXP: <span id="exp-display">0</span></p>
     </div>
