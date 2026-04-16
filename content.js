@@ -72,18 +72,41 @@ function extractSectionText(sectionParas) {
     return sectionText.trim();
 }
 
+// --- EXTENSION CONTEXT GUARD ---
+// After a reload, the old content script loses its chrome extension context.
+// All chrome API calls must be guarded to avoid crashing the page.
+function isExtensionAlive() {
+    try { return !!chrome.runtime.id; } catch (_) { return false; }
+}
+
 // --- DATA LOGIC ---
 const StorageManager = {
-    getPoints: () => new Promise(res => chrome.storage.local.get(['studyPoints'], result => res(result.studyPoints || 0))),
-    savePoints: (points) => new Promise(res => chrome.storage.local.set({ studyPoints: points }, () => res())),
+    getPoints: () => new Promise(res => {
+        if (!isExtensionAlive()) return res(0);
+        try { chrome.storage.local.get(['studyPoints'], result => res((result && result.studyPoints) || 0)); }
+        catch (_) { res(0); }
+    }),
+    savePoints: (points) => new Promise(res => {
+        if (!isExtensionAlive()) return res();
+        try { chrome.storage.local.set({ studyPoints: points }, () => res()); }
+        catch (_) { res(); }
+    }),
     addPoints: async function(amount) {
         const current = await this.getPoints();
         const total = current + amount;
         await this.savePoints(total);
         return total;
     },
-    getCharacterIdx: () => new Promise(res => chrome.storage.local.get(['studyPetCharacterIdx'], result => res(result.studyPetCharacterIdx || 0))),
-    setCharacterIdx: (idx) => new Promise(res => chrome.storage.local.set({ studyPetCharacterIdx: idx }, () => res()))
+    getCharacterIdx: () => new Promise(res => {
+        if (!isExtensionAlive()) return res(0);
+        try { chrome.storage.local.get(['studyPetCharacterIdx'], result => res((result && result.studyPetCharacterIdx) || 0)); }
+        catch (_) { res(0); }
+    }),
+    setCharacterIdx: (idx) => new Promise(res => {
+        if (!isExtensionAlive()) return res();
+        try { chrome.storage.local.set({ studyPetCharacterIdx: idx }, () => res()); }
+        catch (_) { res(); }
+    })
 };
 
 // --- UI COMPONENTS ---
@@ -415,25 +438,36 @@ async function init() {
     quizView = new QuizView(handleQuizAnswer, () => { petView.showMessage("Study session complete!"); });
     
     // Check initial disable state
-    chrome.storage.local.get(['studyPetDisabled'], result => {
-        if (result.studyPetDisabled) petView.petContainer.style.display = 'none';
-    });
+    try {
+        if (isExtensionAlive()) {
+            chrome.storage.local.get(['studyPetDisabled'], result => {
+                if (result && result.studyPetDisabled) petView.petContainer.style.display = 'none';
+            });
+        }
+    } catch (_) {}
 
     // Listen for cross-frame or popup changes
-    chrome.storage.onChanged.addListener((changes, area) => {
-        if (area === 'local' && changes.studyPetCharacterIdx) {
-            let freshIdx = changes.studyPetCharacterIdx.newValue;
-            if (freshIdx >= 0 && freshIdx < CHARACTERS.length) {
-                activeCharacterIdx = freshIdx;
-                activeCharacter = CHARACTERS[activeCharacterIdx];
-                petView.updatePetAppearance();
-                petView.showMessage(`Switched to ${activeCharacter.name}!`);
-            }
+    try {
+        if (isExtensionAlive()) {
+            chrome.storage.onChanged.addListener((changes, area) => {
+                if (!isExtensionAlive()) return;
+                try {
+                    if (area === 'local' && changes.studyPetCharacterIdx) {
+                        let freshIdx = changes.studyPetCharacterIdx.newValue;
+                        if (freshIdx >= 0 && freshIdx < CHARACTERS.length) {
+                            activeCharacterIdx = freshIdx;
+                            activeCharacter = CHARACTERS[activeCharacterIdx];
+                            petView.updatePetAppearance();
+                            petView.showMessage(`Switched to ${activeCharacter.name}!`);
+                        }
+                    }
+                    if (area === 'local' && changes.studyPetDisabled) {
+                        petView.petContainer.style.display = changes.studyPetDisabled.newValue ? 'none' : 'flex';
+                    }
+                } catch (_) {}
+            });
         }
-        if (area === 'local' && changes.studyPetDisabled) {
-            petView.petContainer.style.display = changes.studyPetDisabled.newValue ? 'none' : 'flex';
-        }
-    });
+    } catch (_) {}
 
     setupScrollTracking(); setupActiveTimer();
 }
@@ -495,16 +529,117 @@ async function handleQuizAnswer(selected, correct, isCorrect) {
 }
 
 async function generateQuizDataAsync() {
+    const SKIP_IDS = new Set([
+        'mw-content-text', 'see_also', 'notes', 'references',
+        'external_links', 'further_reading', 'bibliography', 'footnotes'
+    ]);
+
+    // ── Step 1: Build ordered section list from the TOC ──────────────────────
+    // Wikipedia renders every section (and subsection) as:
+    //   <li id="toc-{SectionId}" class="vector-toc-list-item ...">
+    // The id attribute after stripping "toc-" matches the <h2>/<h3> id in the body.
+    const tocItems = Array.from(
+        document.querySelectorAll('li[id^="toc-"]')
+    );
+
+    // Build a flat ordered list of {sectionId, label} skipping boilerplate
+    const sections = tocItems
+        .map(li => {
+            const rawId = li.id.replace(/^toc-/, '');
+            const sectionId = rawId.toLowerCase();
+            if (SKIP_IDS.has(sectionId)) return null;
+            // Label from the toc link text (strip leading number)
+            const linkEl = li.querySelector('.vector-toc-text');
+            const label = linkEl ? linkEl.textContent.replace(/^\d[\d.]*\s*/, '').trim() : rawId.replace(/_/g, ' ');
+            if (!label || label === '(Top)') return null;
+            return { rawId, label };
+        })
+        .filter(Boolean);
+
+    if (sections.length === 0) {
+        // Fallback: no TOC found — use headings directly
+        return generateQuizDataFallback();
+    }
+
+    // ── Step 2: For each section, find its heading div and collect paragraphs ─
+    // Each section heading lives inside:  <div class="mw-heading mw-heading2/3"><h2 id="rawId">…</h2></div>
+    const contentNode = document.querySelector('.mw-parser-output') || document.body;
+    // All heading wrapper divs in document order
+    const allHeadingDivs = Array.from(
+        contentNode.querySelectorAll('div.mw-heading')
+    );
+
+    const results = [];
+    let requestCount = 0;
+
+    for (const { rawId, label } of sections) {
+        // Find the wrapper div that contains a heading with matching id
+        const headingDiv = allHeadingDivs.find(div => {
+            const h = div.querySelector('h2[id], h3[id], h4[id]');
+            return h && h.id === rawId;
+        });
+        if (!headingDiv) continue;
+
+        // Find the index of this heading div among all heading divs
+        const divIdx = allHeadingDivs.indexOf(headingDiv);
+        const nextHeadingDiv = allHeadingDivs[divIdx + 1] || null;
+
+        // ── Step 3: Collect <p> elements between this heading div and the next ─
+        // Walk siblings of headingDiv's parent until we hit nextHeadingDiv
+        const paragraphs = [];
+        let node = headingDiv.nextElementSibling;
+        while (node) {
+            if (nextHeadingDiv && node === nextHeadingDiv) break;
+            // Also stop if we hit another mw-heading (defensive)
+            if (node.classList && node.classList.contains('mw-heading')) break;
+            // Collect all <p> inside this sibling
+            const ps = Array.from(node.tagName === 'P' ? [node] : node.querySelectorAll('p'));
+            paragraphs.push(...ps);
+            node = node.nextElementSibling;
+        }
+
+        const sectionText = extractSectionText(paragraphs);
+        if (sectionText.length < 100) continue;
+
+        // ── Step 4: Request a quiz question for this section ─────────────────
+        if (requestCount > 0) await new Promise(r => setTimeout(r, 1200));
+        requestCount++;
+
+        const result = await new Promise(resolve => {
+            if (!isExtensionAlive()) { resolve(null); return; }
+            try {
+                chrome.runtime.sendMessage(
+                    { action: "generate_quiz", title: label, text: sectionText },
+                    response => {
+                        if (chrome.runtime.lastError) {
+                            console.warn('Study Pet messaging error:', chrome.runtime.lastError.message);
+                            resolve(null);
+                            return;
+                        }
+                        resolve((response && response.success) ? response.data : null);
+                    }
+                );
+            } catch (_) { resolve(null); }
+        });
+
+        if (result) results.push(result);
+    }
+    return results;
+}
+
+// Fallback for pages without the vector TOC (e.g. mobile, old skin)
+async function generateQuizDataFallback() {
+    const SKIP_WORDS = ['see also', 'references', 'external links', 'notes', 'bibliography', 'further reading'];
     const contentNode = document.querySelector('.mw-parser-output') || document.querySelector('#bodyContent') || document.body;
     const headings = Array.from(contentNode.querySelectorAll('h2, h3'));
     const paragraphs = Array.from(contentNode.querySelectorAll('p'));
     const results = [];
-    let validSections = 0;
+    let requestCount = 0;
 
     for (let idx = 0; idx < headings.length; idx++) {
         const heading = headings[idx];
-        const title = heading.innerText.toLowerCase();
-        if (title.length < 3 || title.includes('see also') || title.includes('references')) continue;
+        const title = (heading.textContent || heading.innerText || '').toLowerCase().trim();
+        if (title.length < 3 || SKIP_WORDS.some(w => title.includes(w))) continue;
 
         const nextHeading = headings[idx + 1];
         const sectionParas = paragraphs.filter(p => {
@@ -513,30 +648,25 @@ async function generateQuizDataAsync() {
             return afterThis && beforeNext;
         });
         const sectionText = extractSectionText(sectionParas);
+        if (sectionText.length < 100) continue;
 
-        if (sectionText.length > 100) {
-            validSections++;
+        if (requestCount > 0) await new Promise(r => setTimeout(r, 1200));
+        requestCount++;
 
-            // Add a staggered delay between requests to avoid rate limiting (429)
-            if (validSections > 1) await new Promise(r => setTimeout(r, 1200));
-
-            const result = await new Promise(resolve => {
+        const result = await new Promise(resolve => {
+            if (!isExtensionAlive()) { resolve(null); return; }
+            try {
                 chrome.runtime.sendMessage(
                     { action: "generate_quiz", title: heading.innerText.trim(), text: sectionText },
                     response => {
-                        if (chrome.runtime.lastError) {
-                            console.error('Study Pet messaging error:', chrome.runtime.lastError.message);
-                            resolve(null);
-                            return;
-                        }
+                        if (chrome.runtime.lastError) { resolve(null); return; }
                         resolve((response && response.success) ? response.data : null);
                     }
                 );
-            });
+            } catch (_) { resolve(null); }
+        });
 
-            if (result) results.push(result);
-            if (validSections >= 3) break;
-        }
+        if (result) results.push(result);
     }
     return results;
 }
